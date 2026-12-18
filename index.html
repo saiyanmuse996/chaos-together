@@ -1,0 +1,30 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chaos Together — 60s Tap Relay</title>
+<style>body{font-family:system-ui;background:#0b0e14;color:#e8ecf1;text-align:center;margin:0;padding:24px}button{font-size:20px;padding:16px 28px;border-radius:14px;border:0;background:#ffb020;cursor:pointer}#pad{width:min(80vw,340px);height:220px;margin:18px auto;background:#18202e;border-radius:18px;display:flex;align-items:center;justify-content:center;font-size:22px;user-select:none;touch-action:manipulation}.small{opacity:.75;font-size:14px}</style></head>
+<body><h1>Chaos Together</h1><p>60-second tap relay. Share this link — everyone in the room taps the pad, the team score is the sum. No login.</p>
+<p class="small" id="room"></p><div id="pad">TAP!</div>
+<p>Time: <b id="t">60</b>s · You: <b id="me">0</b> · Team (live room): <b id="team">0</b></p>
+<button id="start">Start round</button> <button id="share">Copy room link</button>
+<p class="small" id="net">Connecting to live room…</p>
+<script>
+const q=new URLSearchParams(location.search);let room=q.get('room');if(!room){room=Math.random().toString(36).slice(2,8);history.replaceState(null,'','?room='+room)}
+document.getElementById('room').textContent='Room: '+room;
+let me=0,team=0,left=60,running=false;const ch=('BroadcastChannel' in window)?new BroadcastChannel('chaos-'+room):null;
+const pid=Math.random().toString(36).slice(2,8);let ws=null,wsOk=false;
+function wsSend(o){if(wsOk)ws.send(JSON.stringify(Object.assign({pid},o)))}
+try{ws=new WebSocket('wss://broker.emqx.io:8084/mqtt','mqtt');ws.binaryType='arraybuffer';
+ws.onopen=()=>{const enc=new TextEncoder();const cid='chaos-'+pid;const vh=[0,4,77,81,84,84,4,2,0,60];const pl=[cid.length>>8,cid.length&255,...enc.encode(cid)];const body=[...vh,...pl];ws.send(new Uint8Array([0x10,body.length,...body]));};
+ws.onmessage=ev=>{const b=new Uint8Array(ev.data);if(b[0]>>4===2){const enc=new TextEncoder();const topic='chaos-together/'+room;const tb=[topic.length>>8,topic.length&255,...enc.encode(topic),0];ws.send(new Uint8Array([0x82,tb.length+2,0,1,...tb]));wsOk=true;document.getElementById('net').textContent='Live room connected — share the link, taps sync in real time.';}
+else if(b[0]>>4===3){let i=1;let mul=1,len=0;while(true){const d=b[i++];len+=(d&127)*mul;mul*=128;if(!(d&128))break}const tl=(b[i]<<8)+b[i+1];i+=2+tl;try{const m=JSON.parse(new TextDecoder().decode(b.slice(i)));if(m.pid!==pid){if(m.type==='tap'){team++;draw()}if(m.type==='start'&&!running)startRound()}}catch(e){}}};
+ws.onerror=()=>{document.getElementById('net').textContent='Live room unavailable, local sync only.'};
+setInterval(()=>{if(wsOk)ws.send(new Uint8Array([0xc0,0]))},25000);
+}catch(e){}
+function mqttPub(o){if(!wsOk)return;const enc=new TextEncoder();const topic='chaos-together/'+room;const payload=enc.encode(JSON.stringify(Object.assign({pid},o)));const vh=[topic.length>>8,topic.length&255,...enc.encode(topic)];let rem=vh.length+payload.length;const rl=[];do{let d=rem%128;rem=Math.floor(rem/128);if(rem>0)d|=128;rl.push(d)}while(rem>0);const pkt=new Uint8Array([0x30,...rl,...vh,...payload]);ws.send(pkt)}
+function draw(){t.textContent=left;document.getElementById('me').textContent=me;document.getElementById('team').textContent=team}
+if(ch)ch.onmessage=e=>{if(e.data.type==='tap'){team++;draw()}if(e.data.type==='start'&&!running)startRound()};
+pad.onclick=()=>{if(!running)return;me++;team++;if(ch)ch.postMessage({type:'tap'});mqttPub({type:'tap'});draw()};
+function startRound(){me=0;team=0;left=60;running=true;draw();const iv=setInterval(()=>{left--;draw();if(left<=0){clearInterval(iv);running=false;pad.textContent='Team score: '+team+' — tap Start to replay'}},1000)}
+start.onclick=()=>{if(ch)ch.postMessage({type:'start'});mqttPub({type:'start'});startRound()};
+share.onclick=()=>navigator.clipboard&&navigator.clipboard.writeText(location.href);
+draw();
+</script></body></html>
